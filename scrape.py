@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Scrape the BTEB notice board (https://bteb.gov.bd/site/view/notices),
-keep ONLY notices whose title mentions Agriculture, and write them to the
+"""Scrape the BTEB notice board and write Agriculture-only notices to the
 Firestore `notices` collection of the sacadi project.
 
 Rule (set by the college): a notice shows on the site only when the name
 Agriculture appears in it -- in English ("agriculture") or in Bengali
 ("এগ্রিকালচার"). Notices about other courses alone never show.
+
+How it finds them: the BTEB notice list lives at /pages/notices/ (the
+/site/view/notices URL redirects there and ignores paging/search params).
+The script reads the newest page AND the server-side search for
+"এগ্রিকালচার" and "agriculture" (page_size=100), so older Agriculture
+notices are found too, not only the ones on the first page.
 
 The site's notice board only displays a Firestore document when one of its
 string fields contains the English word "agriculture", so every saved
@@ -21,8 +26,9 @@ from datetime import datetime
 import requests
 from bs4 import BeautifulSoup
 
-BTEB_NOTICES_URL = "https://bteb.gov.bd/site/view/notices"
+BTEB_NOTICES_URL = "https://bteb.gov.bd/pages/notices/"
 KEYWORDS = ["agriculture", "এগ্রিকালচার"]
+BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
 
 def is_agriculture(text):
@@ -31,8 +37,8 @@ def is_agriculture(text):
 
 
 def parse_date(raw):
-    raw = (raw or "").strip()
-    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d.%m.%Y"):
+    raw = (raw or "").strip().translate(BN_DIGITS)
+    for fmt in ("%d-%m-%Y", "%d/%m/%Y", "%Y-%m-%d", "%d.%m.%Y"):
         try:
             return datetime.strptime(raw, fmt)
         except ValueError:
@@ -40,9 +46,10 @@ def parse_date(raw):
     return None
 
 
-def scrape():
+def scrape_page(url, params=None):
     resp = requests.get(
-        BTEB_NOTICES_URL,
+        url,
+        params=params,
         timeout=30,
         headers={"User-Agent": "Mozilla/5.0 (sacadi-notices-bot)"},
     )
@@ -63,7 +70,7 @@ def scrape():
         date_raw = ""
         for c in cells:
             txt = c.get_text(" ", strip=True)
-            if re.match(r"^\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}$", txt):
+            if re.match(r"^[০-৯0-9]{1,2}[/\-.][০-৯0-9]{1,2}[/\-.][০-৯0-9]{2,4}$", txt):
                 date_raw = txt
                 break
         if not is_agriculture(title):
@@ -85,9 +92,21 @@ def scrape():
     return found
 
 
+def scrape():
+    seen = {}
+    # Newest notices first page
+    for n in scrape_page(BTEB_NOTICES_URL, {"page_size": "10"}):
+        seen[n["id"]] = n
+    # All Agriculture notices via server-side search (old ones too)
+    for q in ["এগ্রিকালচার", "agriculture"]:
+        for n in scrape_page(BTEB_NOTICES_URL, {"search": q, "page_size": "100"}):
+            seen[n["id"]] = n
+    return list(seen.values())
+
+
 def main():
     found = scrape()
-    print(f"Found {len(found)} Agriculture notices on the BTEB page.")
+    print(f"Found {len(found)} Agriculture notices on BTEB.")
     import firebase_admin
     from firebase_admin import credentials, firestore
 
