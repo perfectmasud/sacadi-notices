@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from datetime import datetime
 
 import requests
@@ -46,14 +47,34 @@ def parse_date(raw):
     return None
 
 
+def fetch_with_retry(url, params=None, attempts=3):
+    """GET with retries on transient failures (e.g. BTEB returning a 500).
+
+    One bad response from BTEB used to fail the whole hourly run; now each
+    request is retried twice (waits 10s then 20s) before giving up.
+    """
+    last_exc = None
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = requests.get(
+                url,
+                params=params,
+                timeout=30,
+                headers={"User-Agent": "Mozilla/5.0 (sacadi-notices-bot)"},
+            )
+            resp.raise_for_status()
+            return resp
+        except requests.exceptions.RequestException as e:
+            last_exc = e
+            if attempt < attempts:
+                wait = 10 * attempt
+                print(f"Request failed ({e}); retry {attempt + 1}/{attempts} in {wait}s...")
+                time.sleep(wait)
+    raise last_exc
+
+
 def scrape_page(url, params=None):
-    resp = requests.get(
-        url,
-        params=params,
-        timeout=30,
-        headers={"User-Agent": "Mozilla/5.0 (sacadi-notices-bot)"},
-    )
-    resp.raise_for_status()
+    resp = fetch_with_retry(url, params)
     soup = BeautifulSoup(resp.text, "html.parser")
     found = []
     for tr in soup.find_all("tr"):
